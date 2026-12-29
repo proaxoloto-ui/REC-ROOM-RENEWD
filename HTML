@@ -1,0 +1,1290 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Rec Room: Renewed</title>
+
+<style>
+*{box-sizing:border-box}
+body{
+margin:0;
+overflow:hidden;
+background:#18283e;
+font-family:Arial;
+color:white;
+}
+canvas{display:block}
+button,input{
+font:inherit;
+padding:12px;
+border:0;
+border-radius:10px;
+}
+button{
+background:#287bea;
+color:white;
+cursor:pointer;
+}
+button:hover{background:#1958b4}
+input{background:white;color:#222}
+#menu,#loading{
+position:fixed;
+inset:0;
+z-index:20;
+display:flex;
+align-items:center;
+justify-content:center;
+background:linear-gradient(145deg,#142d52,#4288b9);
+}
+.panel{
+background:#17283e;
+padding:24px;
+border-radius:22px;
+text-align:center;
+width:340px;
+max-width:95%;
+box-shadow:0 10px 35px #0005;
+}
+.panel input,.panel button{
+width:100%;
+margin:5px 0;
+}
+h1,h2{margin:5px}
+#loading{display:none;font-size:24px}
+#hud,#tools,#chat,#cross,#touch{display:none}
+#hud{
+position:fixed;
+top:10px;
+left:10px;
+z-index:3;
+background:#101827dd;
+padding:12px;
+border-radius:12px;
+font-size:14px;
+pointer-events:none;
+}
+#cross{
+position:fixed;
+left:50%;
+top:50%;
+transform:translate(-50%,-50%);
+pointer-events:none;
+font-size:22px;
+}
+#tools{
+position:fixed;
+right:10px;
+top:10px;
+z-index:4;
+flex-direction:column;
+gap:5px;
+}
+#tools button{
+font-size:13px;
+background:#162a44dd;
+}
+#chat{
+position:fixed;
+bottom:12px;
+left:12px;
+width:270px;
+max-width:70%;
+z-index:4;
+}
+#messages{
+background:#101827bb;
+padding:8px;
+border-radius:8px;
+height:90px;
+overflow:auto;
+font-size:13px;
+}
+#chat form{display:flex}
+#chat input{width:100%;min-width:0}
+#touch{
+position:fixed;
+bottom:130px;
+right:12px;
+z-index:5;
+grid-template-columns:repeat(3,48px);
+gap:4px;
+touch-action:none;
+}
+#touch button{
+padding:10px;
+background:#162a44dd;
+}
+</style>
+
+<script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+
+<script type="importmap">
+{
+"imports":{
+"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+"three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+}
+}
+</script>
+</head>
+
+<body>
+
+<div id="menu">
+<div class="panel">
+<h1>Rec Room</h1>
+<h2>RENEWED</h2>
+<p>Multiplayer Edition</p>
+
+<input id="username" value="Player" maxlength="16">
+
+<button id="create">Play / Create Room</button>
+
+<input id="roomInput" placeholder="Friend's room code">
+
+<button id="join">Join Room</button>
+
+<p id="status">Loading engine...</p>
+</div>
+</div>
+
+<div id="loading">Loading map...</div>
+
+<div id="hud">
+<b>Rec Room: Renewed</b>
+<div id="mapName">Dorm Room</div>
+<div id="coords"></div>
+<div id="roomCode"></div>
+<div id="count">Players: 1/10</div>
+<div id="hint"></div>
+</div>
+
+<div id="cross">+</div>
+
+<div id="tools">
+<button id="view">V: Camera</button>
+<button id="door">E: Door</button>
+<button id="reset">P: Respawn</button>
+<button id="save">B: Save Spawn</button>
+<button id="music">Music: Off</button>
+</div>
+
+<div id="chat">
+<div id="messages"></div>
+<form id="chatForm">
+<input id="chatInput" placeholder="Chat..." maxlength="200">
+<button>Send</button>
+</form>
+</div>
+
+<div id="touch">
+<span></span>
+<button data-key="KeyW">▲</button>
+<span></span>
+<button data-key="KeyA">◀</button>
+<button data-key="KeyS">▼</button>
+<button data-key="KeyD">▶</button>
+<button id="leftHand">F</button>
+<button id="jump">Jump</button>
+<button id="rightHand">G</button>
+</div>
+
+<audio id="song" loop
+src="https://files.catbox.moe/7vj37g.mp3"></audio>
+
+<script>
+window.addEventListener("error",function(e){
+const status=document.getElementById("status");
+if(status){
+status.textContent="Engine error: "+(e.message||"Check internet connection");
+}
+});
+</script>
+
+<script type="module">
+
+import * as T from "three";
+import {GLTFLoader} from "three/addons/loaders/GLTFLoader.js";
+import {clone} from "three/addons/utils/SkeletonUtils.js";
+
+const $=id=>document.getElementById(id);
+
+const URLS={
+dorm:"https://files.catbox.moe/hfzg47.glb",
+center:"https://files.catbox.moe/rclyl7.glb",
+player:"https://files.catbox.moe/ma55mk.glb",
+outfit:"https://files.catbox.moe/xy861d.glb"
+};
+
+const DORM_SPAWN=new T.Vector3(7.49,1.43,-5.20);
+const DORM_DOOR=new T.Vector3(9.06,1.47,-4.49);
+
+const scene=new T.Scene();
+scene.background=new T.Color(0x8ac7f0);
+
+const camera=new T.PerspectiveCamera(
+75,innerWidth/innerHeight,.03,3000
+);
+
+camera.rotation.order="YXZ";
+
+const renderer=new T.WebGLRenderer({
+antialias:true
+});
+
+renderer.setSize(innerWidth,innerHeight);
+renderer.setPixelRatio(Math.min(devicePixelRatio,1.5));
+renderer.outputColorSpace=T.SRGBColorSpace;
+
+document.body.prepend(renderer.domElement);
+
+scene.add(
+new T.HemisphereLight(0xffffff,0x899bb1,2.1)
+);
+
+const sun=new T.DirectionalLight(0xffffff,2);
+sun.position.set(10,25,12);
+scene.add(sun);
+
+const world=new T.Group();
+const players=new T.Group();
+
+scene.add(world,players);
+
+const loader=new GLTFLoader();
+const cache={};
+
+const pos=new T.Vector3();
+const spawn=new T.Vector3();
+const keys={};
+
+const ray=new T.Raycaster();
+const clock=new T.Clock();
+
+let map="dorm";
+let name="Player";
+let playing=false;
+let third=false;
+
+let yaw=0;
+let pitch=0;
+let vertical=0;
+let grounded=false;
+
+let avatar=null;
+let template=null;
+let leftHand=null;
+let rightHand=null;
+let leftTime=0;
+let rightTime=0;
+
+let doorPos=null;
+let returnDoor=null;
+let colliders=[];
+
+let peer=null;
+let host=false;
+let hostConn=null;
+let room="";
+
+let lastSend=0;
+
+const connections=new Map();
+const remotes=new Map();
+
+const touchMode=matchMedia("(pointer:coarse)").matches;
+
+const EYE=1.65;
+const RADIUS=.28;
+
+function log(s){
+const d=document.createElement("div");
+d.textContent=s;
+$("messages").appendChild(d);
+$("messages").scrollTop=$("messages").scrollHeight;
+}
+
+function prepare(model){
+model.traverse(o=>{
+if(!o.isMesh)return;
+
+o.frustumCulled=false;
+
+const mats=Array.isArray(o.material)
+?o.material:[o.material];
+
+for(const m of mats){
+if(!m)continue;
+m.side=T.DoubleSide;
+m.needsUpdate=true;
+}
+});
+
+return model;
+}
+
+async function loadModel(key){
+if(!cache[key]){
+cache[key]=loader.loadAsync(URLS[key])
+.then(g=>prepare(g.scene))
+.catch(e=>{
+delete cache[key];
+throw e;
+});
+}
+
+return cache[key];
+}
+
+function box(w,h,d,color){
+return new T.Mesh(
+new T.BoxGeometry(w,h,d),
+new T.MeshStandardMaterial({
+color,
+side:T.DoubleSide
+})
+);
+}
+
+function fallbackRoom(){
+const g=new T.Group();
+
+const floor=box(24,.2,24,0xb5a58f);
+floor.position.y=-.1;
+g.add(floor);
+
+for(const x of [-12,12]){
+const wall=box(.2,5,24,0xe1d4bb);
+wall.position.set(x,2.5,0);
+g.add(wall);
+}
+
+for(const z of [-12,12]){
+const wall=box(24,5,.2,0xe1d4bb);
+wall.position.set(0,2.5,z);
+g.add(wall);
+}
+
+const door=box(.2,3,1.6,0x885a36);
+door.position.set(11.8,1.5,-4.49);
+door.name="Door";
+g.add(door);
+
+return g;
+}
+
+function fallbackAvatar(){
+const g=new T.Group();
+
+const body=box(.65,.8,.4,0x398cff);
+body.position.y=1;
+g.add(body);
+
+const head=box(.6,.6,.6,0xffcf9e);
+head.position.y=1.65;
+g.add(head);
+
+for(const side of [-1,1]){
+const hand=box(.23,.65,.25,0xffcf9e);
+hand.position.set(side*.48,1,0);
+
+hand.name=side<0?"LeftHand":"RightHand";
+
+g.add(hand);
+}
+
+return g;
+}
+
+function fitAvatar(g){
+g.updateMatrixWorld(true);
+
+let b=new T.Box3().setFromObject(g);
+const size=b.getSize(new T.Vector3());
+
+if(size.y>0){
+g.scale.multiplyScalar(1.8/size.y);
+g.updateMatrixWorld(true);
+
+b.setFromObject(g);
+
+const c=b.getCenter(new T.Vector3());
+
+g.position.x-=c.x;
+g.position.z-=c.z;
+g.position.y-=b.min.y;
+}
+
+return g;
+}
+
+async function initAvatar(){
+try{
+template=fitAvatar(clone(await loadModel("player")));
+}catch(e){
+template=fallbackAvatar();
+log("Player model unavailable; using backup.");
+}
+
+avatar=new T.Group();
+avatar.add(clone(template));
+players.add(avatar);
+
+leftHand=null;
+rightHand=null;
+
+avatar.traverse(o=>{
+const n=o.name.toLowerCase();
+
+if(!leftHand&&/left.*hand|hand.*left|^l_hand/.test(n))
+leftHand=o;
+
+if(!rightHand&&/right.*hand|hand.*right|^r_hand/.test(n))
+rightHand=o;
+});
+}
+
+function setSpawn(v){
+spawn.copy(v);
+pos.copy(v);
+vertical=0;
+grounded=false;
+}
+
+function buildColliders(){
+colliders=[];
+world.updateMatrixWorld(true);
+
+world.traverse(o=>{
+if(o.isMesh)colliders.push(o);
+});
+}
+
+function findFloor(x,z,fromY){
+ray.set(
+new T.Vector3(x,fromY,z),
+new T.Vector3(0,-1,0)
+);
+
+ray.far=20;
+
+const hits=ray.intersectObjects(colliders,false);
+
+for(const h of hits){
+if(!h.face)continue;
+
+const normal=h.face.normal.clone()
+.applyNormalMatrix(
+new T.Matrix3().getNormalMatrix(h.object.matrixWorld)
+);
+
+if(Math.abs(normal.y)>.55)
+return h.point.y;
+}
+
+return null;
+}
+
+function detectCenterDoor(){
+let best=Infinity;
+returnDoor=null;
+
+for(const o of colliders){
+if(!/door|exit|portal/i.test(o.name))continue;
+
+const b=new T.Box3().setFromObject(o);
+const c=b.getCenter(new T.Vector3());
+const s=b.getSize(new T.Vector3());
+
+if(s.y>1.5&&s.y<5&&c.length()<best){
+best=c.length();
+returnDoor=c;
+}
+}
+}
+
+async function loadMap(which){
+playing=false;
+
+$("loading").style.display="flex";
+map=which;
+
+world.clear();
+colliders=[];
+
+let model;
+
+try{
+model=clone(await loadModel(which));
+}catch(e){
+model=fallbackRoom();
+log("Map unavailable. Backup room loaded.");
+}
+
+prepare(model);
+world.add(model);
+world.updateMatrixWorld(true);
+
+let b=new T.Box3().setFromObject(model);
+let size=b.getSize(new T.Vector3());
+
+if(size.y>0&&size.y!==4&&model.name!==""){
+model.scale.multiplyScalar(12/size.y);
+}
+
+world.updateMatrixWorld(true);
+
+b=new T.Box3().setFromObject(model);
+const c=b.getCenter(new T.Vector3());
+
+model.position.x-=c.x;
+model.position.z-=c.z;
+model.position.y-=b.min.y;
+
+buildColliders();
+detectCenterDoor();
+
+if(which==="dorm"){
+doorPos=DORM_DOOR.clone();
+setSpawn(DORM_SPAWN);
+yaw=-Math.PI/2;
+}else{
+doorPos=returnDoor;
+
+const floor=findFloor(0,0,100);
+
+setSpawn(
+new T.Vector3(0,(floor??0)+.08,0)
+);
+
+yaw=0;
+}
+
+pitch=0;
+
+$("mapName").textContent=
+which==="dorm"?"Dorm Room":"Rec Center";
+
+$("loading").style.display="none";
+
+playing=true;
+sendState();
+}
+
+function saveSpawn(){
+try{
+localStorage.setItem(
+"renewedSpawn_"+map,
+JSON.stringify({
+x:pos.x,
+y:pos.y,
+z:pos.z
+})
+);
+
+spawn.copy(pos);
+log("Spawn saved!");
+
+}catch(e){
+log("Could not save spawn.");
+}
+}
+
+function resetSpawn(){
+setSpawn(spawn.clone());
+log("Respawned.");
+}
+
+async function useDoor(){
+if(!playing)return;
+
+if(!doorPos){
+log("Return door not detected in this map.");
+return;
+}
+
+if(pos.distanceTo(doorPos)>2.8){
+log("Move closer to the door.");
+return;
+}
+
+await loadMap(
+map==="dorm"?"center":"dorm"
+);
+}
+
+function makeLabel(text){
+const c=document.createElement("canvas");
+
+c.width=512;
+c.height=128;
+
+const ctx=c.getContext("2d");
+
+ctx.fillStyle="#14283dcc";
+ctx.fillRect(0,0,512,128);
+
+ctx.fillStyle="white";
+ctx.font="bold 55px Arial";
+ctx.textAlign="center";
+ctx.textBaseline="middle";
+
+ctx.fillText(text,256,64,490);
+
+const tex=new T.CanvasTexture(c);
+
+const sprite=new T.Sprite(
+new T.SpriteMaterial({
+map:tex,
+depthTest:false
+})
+);
+
+sprite.scale.set(1.7,.42,1);
+sprite.position.y=2.15;
+
+return sprite;
+}
+
+function remotePlayer(id,data){
+if(!data||!Number.isFinite(data.x)||
+!Number.isFinite(data.y)||
+!Number.isFinite(data.z))return;
+
+let r=remotes.get(id);
+
+if(!r){
+const group=new T.Group();
+
+group.add(clone(template||fallbackAvatar()));
+
+group.add(
+makeLabel(
+String(data.name||"Player").slice(0,16)
+)
+);
+
+players.add(group);
+
+r={
+group,
+target:new T.Vector3(),
+yaw:0,
+map:data.map
+};
+
+group.position.set(data.x,data.y,data.z);
+
+remotes.set(id,r);
+}
+
+r.name=data.name;
+r.target.set(data.x,data.y,data.z);
+r.yaw=Number(data.yaw)||0;
+r.map=data.map;
+r.group.visible=r.map===map;
+
+updateCount();
+}
+
+function removeRemote(id){
+const r=remotes.get(id);
+
+if(r){
+players.remove(r.group);
+remotes.delete(id);
+}
+
+updateCount();
+}
+
+function updateCount(){
+$("count").textContent=
+"Players: "+(remotes.size+1)+"/10";
+}
+
+function state(){
+return {
+type:"state",
+name,
+x:pos.x,
+y:pos.y,
+z:pos.z,
+yaw,
+map
+};
+}
+
+function broadcast(msg,except){
+for(const [id,c] of connections){
+if(id!==except&&c.open)c.send(msg);
+}
+}
+
+function sendState(){
+if(!playing)return;
+
+if(host){
+broadcast({...state(),id:peer.id});
+}else if(hostConn?.open){
+hostConn.send(state());
+}
+}
+
+function handleMessage(msg,from){
+if(!msg||typeof msg!=="object")return;
+
+if(msg.type==="state"){
+const id=host?from:msg.id;
+
+if(!id||id===peer?.id)return;
+
+remotePlayer(id,msg);
+
+if(host){
+broadcast({...msg,id},from);
+}
+}
+
+if(msg.type==="chat"){
+const who=String(msg.name||"Player").slice(0,16);
+const text=String(msg.text||"").slice(0,200);
+
+log(who+": "+text);
+
+if(host){
+broadcast({
+type:"chat",
+name:who,
+text
+},from);
+}
+}
+
+if(msg.type==="leave"){
+removeRemote(msg.id);
+}
+
+if(msg.type==="full"){
+log("Room is full.");
+}
+}
+
+function setupConnection(c){
+c.on("open",()=>{
+if(host){
+if(connections.size>=9){
+c.send({type:"full"});
+setTimeout(()=>c.close(),500);
+return;
+}
+
+connections.set(c.peer,c);
+
+c.send({...state(),id:peer.id});
+
+for(const [id,r] of remotes){
+c.send({
+type:"state",
+id,
+name:r.name||"Player",
+x:r.target.x,
+y:r.target.y,
+z:r.target.z,
+yaw:r.yaw,
+map:r.map
+});
+}
+}
+
+sendState();
+});
+
+c.on("data",msg=>{
+handleMessage(msg,c.peer);
+});
+
+c.on("close",()=>{
+connections.delete(c.peer);
+removeRemote(c.peer);
+
+if(host){
+broadcast({
+type:"leave",
+id:c.peer
+});
+}else{
+log("Disconnected from room.");
+}
+});
+
+c.on("error",e=>{
+log("Network: "+e.type);
+});
+}
+
+function makeCode(){
+return Math.random()
+.toString(36)
+.slice(2,8)
+.toUpperCase();
+}
+
+async function startGame(create){
+name=$("username").value.trim()||"Player";
+
+host=create;
+
+room=create?makeCode():
+$("roomInput").value.trim().toUpperCase();
+
+if(!room){
+$("status").textContent="Enter a room code.";
+return;
+}
+
+if(typeof Peer==="undefined"){
+$("status").textContent=
+"Multiplayer failed to load. Check internet.";
+return;
+}
+
+$("status").textContent="Connecting...";
+$("create").disabled=true;
+$("join").disabled=true;
+
+try{
+
+await new Promise((resolve,reject)=>{
+
+peer=new Peer(
+create?"renewed-"+room:undefined
+);
+
+const timeout=setTimeout(()=>{
+reject(Error("Connection timed out"));
+},20000);
+
+peer.on("open",()=>{
+
+if(create){
+clearTimeout(timeout);
+resolve();
+}else{
+
+hostConn=peer.connect(
+"renewed-"+room,
+{reliable:true}
+);
+
+setupConnection(hostConn);
+
+hostConn.on("open",()=>{
+clearTimeout(timeout);
+resolve();
+});
+
+hostConn.on("error",e=>{
+clearTimeout(timeout);
+reject(e);
+});
+
+}
+
+});
+
+peer.on("connection",c=>{
+if(host)setupConnection(c);
+else c.close();
+});
+
+peer.on("error",e=>{
+clearTimeout(timeout);
+reject(e);
+log("Network: "+e.type);
+});
+
+});
+
+$("menu").style.display="none";
+$("hud").style.display="block";
+$("tools").style.display="flex";
+$("chat").style.display="block";
+$("cross").style.display="block";
+
+$("roomCode").textContent="Room: "+room;
+
+await initAvatar();
+await loadMap("dorm");
+
+log("Room code: "+room);
+log("E = Door | V = Camera");
+log("F = Left hand | G = Right hand");
+
+if(touchMode){
+$("touch").style.display="grid";
+}else{
+log("Click the game to look around.");
+}
+
+}catch(e){
+
+$("status").textContent=
+"Connection failed: "+(e.type||e.message);
+
+if(peer)peer.destroy();
+
+$("create").disabled=false;
+$("join").disabled=false;
+
+}
+}
+
+$("create").onclick=()=>startGame(true);
+$("join").onclick=()=>startGame(false);
+
+$("chatForm").onsubmit=e=>{
+e.preventDefault();
+
+const text=$("chatInput").value.trim();
+
+if(!text)return;
+
+const msg={
+type:"chat",
+name,
+text
+};
+
+log(name+": "+text);
+
+if(host){
+broadcast(msg);
+}else if(hostConn?.open){
+hostConn.send(msg);
+}
+
+$("chatInput").value="";
+$("chatInput").blur();
+};
+
+function blockedAt(x,y,z){
+const dirs=[
+new T.Vector3(1,0,0),
+new T.Vector3(-1,0,0),
+new T.Vector3(0,0,1),
+new T.Vector3(0,0,-1)
+];
+
+for(const h of [.4,1,1.6]){
+for(const dir of dirs){
+
+ray.set(
+new T.Vector3(x,y+h,z),
+dir
+);
+
+ray.far=RADIUS;
+
+if(ray.intersectObjects(colliders,false).length)
+return true;
+
+}
+}
+
+return false;
+}
+
+function move(dt){
+const forward=new T.Vector3(
+-Math.sin(yaw),0,-Math.cos(yaw)
+);
+
+const right=new T.Vector3(
+Math.cos(yaw),0,-Math.sin(yaw)
+);
+
+const d=new T.Vector3();
+
+if(keys.KeyW||keys.ArrowUp)d.add(forward);
+if(keys.KeyS||keys.ArrowDown)d.sub(forward);
+if(keys.KeyD||keys.ArrowRight)d.add(right);
+if(keys.KeyA||keys.ArrowLeft)d.sub(right);
+
+if(d.lengthSq()>0)
+d.normalize().multiplyScalar(4*dt);
+
+if(!blockedAt(pos.x+d.x,pos.y,pos.z))
+pos.x+=d.x;
+
+if(!blockedAt(pos.x,pos.y,pos.z+d.z))
+pos.z+=d.z;
+
+vertical-=18*dt;
+
+const nextY=pos.y+vertical*dt;
+const floor=findFloor(pos.x,pos.z,pos.y+.22);
+
+if(floor!==null&&nextY<=floor+.03&&vertical<=0){
+
+pos.y=floor+.03;
+vertical=0;
+grounded=true;
+
+}else{
+
+pos.y=nextY;
+grounded=false;
+
+}
+
+if(pos.y<-50)resetSpawn();
+}
+
+function jump(){
+if(grounded){
+vertical=6;
+grounded=false;
+}
+}
+
+function handAction(left){
+if(left)leftTime=.35;
+else rightTime=.35;
+}
+
+function toggleView(){
+third=!third;
+log(third?"Third person":"First person");
+}
+
+$("view").onclick=toggleView;
+$("door").onclick=useDoor;
+$("reset").onclick=resetSpawn;
+$("save").onclick=saveSpawn;
+
+$("music").onclick=async()=>{
+const a=$("song");
+
+if(a.paused){
+
+try{
+await a.play();
+$("music").textContent="Music: On";
+}catch(e){
+log("Music could not load.");
+}
+
+}else{
+
+a.pause();
+$("music").textContent="Music: Off";
+
+}
+};
+
+document.addEventListener("keydown",e=>{
+if(e.target.tagName==="INPUT"||!playing)return;
+
+keys[e.code]=true;
+
+if(["Space","ArrowUp","ArrowDown"].includes(e.code))
+e.preventDefault();
+
+if(e.repeat)return;
+
+if(e.code==="Space")jump();
+if(e.code==="KeyF")handAction(true);
+if(e.code==="KeyG")handAction(false);
+if(e.code==="KeyV")toggleView();
+if(e.code==="KeyB")saveSpawn();
+if(e.code==="KeyP")resetSpawn();
+if(e.code==="KeyE")useDoor();
+});
+
+document.addEventListener("keyup",e=>{
+keys[e.code]=false;
+});
+
+window.addEventListener("blur",()=>{
+for(const k in keys)keys[k]=false;
+});
+
+renderer.domElement.onclick=()=>{
+if(playing&&!touchMode){
+
+try{
+const p=renderer.domElement.requestPointerLock();
+
+if(p?.catch)
+p.catch(()=>log("Mouse lock blocked."));
+
+}catch(e){
+log("Mouse lock unavailable.");
+}
+
+}
+};
+
+document.addEventListener("mousemove",e=>{
+if(!playing||
+document.pointerLockElement!==renderer.domElement)
+return;
+
+yaw-=e.movementX*.002;
+pitch-=e.movementY*.002;
+
+pitch=Math.max(-1.5,Math.min(1.5,pitch));
+});
+
+let dragging=false;
+let tx=0;
+let ty=0;
+
+renderer.domElement.addEventListener("touchstart",e=>{
+if(!playing)return;
+
+dragging=true;
+tx=e.touches[0].clientX;
+ty=e.touches[0].clientY;
+
+},{passive:true});
+
+renderer.domElement.addEventListener("touchmove",e=>{
+if(!dragging||!playing)return;
+
+const t=e.touches[0];
+
+yaw-=(t.clientX-tx)*.006;
+pitch-=(t.clientY-ty)*.006;
+
+pitch=Math.max(-1.5,Math.min(1.5,pitch));
+
+tx=t.clientX;
+ty=t.clientY;
+
+},{passive:true});
+
+renderer.domElement.addEventListener(
+"touchend",()=>dragging=false
+);
+
+document.querySelectorAll("[data-key]").forEach(b=>{
+const k=b.dataset.key;
+
+b.addEventListener("pointerdown",e=>{
+e.preventDefault();
+keys[k]=true;
+b.setPointerCapture(e.pointerId);
+});
+
+b.addEventListener("pointerup",()=>{
+keys[k]=false;
+});
+
+b.addEventListener("pointercancel",()=>{
+keys[k]=false;
+});
+});
+
+$("leftHand").onclick=()=>handAction(true);
+$("rightHand").onclick=()=>handAction(false);
+$("jump").onclick=jump;
+
+function animate(){
+requestAnimationFrame(animate);
+
+const dt=Math.min(clock.getDelta(),.05);
+
+if(playing){
+
+move(dt);
+
+camera.position.copy(pos);
+camera.position.y+=EYE;
+
+camera.rotation.set(
+pitch,yaw,0,"YXZ"
+);
+
+if(third){
+
+const back=new T.Vector3(0,0,3.5)
+.applyQuaternion(camera.quaternion);
+
+const dir=back.clone().normalize();
+
+ray.set(camera.position,dir);
+ray.far=3.5;
+
+const hits=ray.intersectObjects(colliders,false);
+
+const dist=hits.length?
+Math.max(.2,hits[0].distance-.15):3.5;
+
+camera.position.addScaledVector(dir,dist);
+
+}
+
+if(avatar){
+avatar.position.copy(pos);
+avatar.rotation.y=yaw+Math.PI;
+avatar.visible=third;
+}
+
+leftTime=Math.max(0,leftTime-dt);
+rightTime=Math.max(0,rightTime-dt);
+
+if(leftHand)
+leftHand.rotation.x=-Math.sin(leftTime/.35*Math.PI);
+
+if(rightHand)
+rightHand.rotation.x=-Math.sin(rightTime/.35*Math.PI);
+
+for(const r of remotes.values()){
+
+r.group.position.lerp(
+r.target,1-Math.exp(-12*dt)
+);
+
+r.group.rotation.y=r.yaw+Math.PI;
+r.group.visible=r.map===map;
+
+}
+
+$("coords").textContent=
+"X: "+pos.x.toFixed(2)+
+" Y: "+pos.y.toFixed(2)+
+" Z: "+pos.z.toFixed(2);
+
+$("hint").textContent=
+doorPos&&pos.distanceTo(doorPos)<2.8?
+"Press E to enter door":"";
+
+lastSend+=dt;
+
+if(lastSend>.05){
+sendState();
+lastSend=0;
+}
+
+}
+
+renderer.render(scene,camera);
+}
+
+window.addEventListener("resize",()=>{
+camera.aspect=innerWidth/innerHeight;
+camera.updateProjectionMatrix();
+
+renderer.setSize(innerWidth,innerHeight);
+});
+
+$("status").textContent="Ready to play!";
+
+animate();
+
+</script>
+</body>
+</html>
